@@ -23,12 +23,15 @@ LPK_PATH = /home/laila/Downloads/lapack-3.12.1
 LIB_ALG = -L/home/laila/Packages/alglib-cpp/src -l:alglib.a #-l:ap.a -l:alglibinternal.a -l:alglibmisc.a -l:linalg.a -l:solvers.a -l:optimization.a -l:diffequations.a -l:specialfunctions.a -l:integration.a -l:statistics.a -l:interpolation.a -l:fasttransforms.a -l:dataanalysis.a
 INC_ALG=-I/home/laila/Packages/alglib-cpp/src
 
-object = basis.o camera.o dof.o green.o lyot.o main.o mask.o mesh.o params.o pupil.o quadrature.o simplex.o solver.o solver_krylov.o solver_lapack.o subs.o VTK_Wrap.o VTKIO.o zPackgmres.o #${INC_ALG}/ap.o #${INC_ALG}/alglibinternal.o ${INC_ALG}/alglibmisc.o ${INC_ALG}/linalg.o ${INC_ALG}/solvers.o ${INC_ALG}/optimization.o ${INC_ALG}/diffequations.o ${INC_ALG}/specialfunctions.o ${INC_ALG}/integration.o ${INC_ALG}/statistics.o ${INC_ALG}/interpolation.o ${INC_ALG}/fasttransforms.o ${INC_ALG}/dataanalysis.o
+INC_JMETAL = -I/usr/local/include/JMetalInc -std=c++11
+JMETAL_LIB = -L/usr/local/lib -ljmetal -pthread -lm
+
+object = basis.o camera.o dof.o green.o lyot.o main.o mask.o mesh.o params.o pupil.o quadrature.o simplex.o solver.o solver_krylov.o solver_lapack.o subs.o VTK_Wrap.o VTKIO.o zPackgmres.o kdirectionproblem.o caches.o #${INC_ALG}/ap.o #${INC_ALG}/alglibinternal.o ${INC_ALG}/alglibmisc.o ${INC_ALG}/linalg.o ${INC_ALG}/solvers.o ${INC_ALG}/optimization.o ${INC_ALG}/diffequations.o ${INC_ALG}/specialfunctions.o ${INC_ALG}/integration.o ${INC_ALG}/statistics.o ${INC_ALG}/interpolation.o ${INC_ALG}/fasttransforms.o ${INC_ALG}/dataanalysis.o
 # newton.o 
 
 CC     = g++
-CFLAGS = -g -O3 -m64 -w  -fopenmp -std=c++11  ${INC_MKL} ${INC_MPI} $(FEAST_INC) $(INC_ALG)
-LIBS   = ${LIB_MKL} ${LIB_VTK} $(LIB_MPI) -L$(LPK_PATH) $(LAPACK_LIBS) ${LIB_ALG} -lm -ldl -fopenmp -L./ -lSPFUN -lBVLS -lgfortran ${FEAST_LIB}
+CFLAGS = -g -O3 -m64 -w  -fopenmp -std=c++11  ${INC_MKL} ${INC_MPI} $(FEAST_INC) $(INC_ALG) $(INC_JMETAL)
+LIBS   = ${LIB_MKL} ${LIB_VTK} $(LIB_MPI) -L$(LPK_PATH) $(LAPACK_LIBS) ${LIB_ALG} ${JMETAL_LIB} -lm -ldl -fopenmp -L./ -lSPFUN -lBVLS -lgfortran ${FEAST_LIB}
 
 # -fPIC
 
@@ -46,10 +49,14 @@ basis.o: basis.cpp basis.h env_vars.h
 	$(CC) $(CFLAGS) -c basis.cpp
 camera.o : camera.cpp mesh.h camera.h lyot.h pupil.h mask.h solver.h solver_krylov.h solver_lapack.h subs.h env_vars.h
 	$(CC) $(CFLAGS) ${INC_VTK} -c camera.cpp
+caches.o : caches.cpp caches.h array.h tinymat.h env_vars.h mesh.h solver.h solver_krylov.h solver_lapack.h subs.h quadrature.h basis.h simplex.h dof.h umfpack.h params.h green.h pupil.h
+	$(CC) $(CFLAGS) ${INC_VTK}-c caches.cpp
 dof.o: dof.cpp dof.h mesh.h env_vars.h 
 	$(CC) $(CFLAGS) -c dof.cpp
 green.o: green.cpp green.h env_vars.h tinymat.h
 	$(CC) $(CFLAGS) -c green.cpp
+kdirproblem.o : kdirproblem.cpp kdirproblem.h green.h caches.h
+	$(CC) $(CFLAGS) ${JMETAL_LIB} -c kdirproblem.cpp
 lyot.o : lyot.cpp mesh.h lyot.h pupil.h mask.h solver.h solver_krylov.h solver_lapack.h subs.h env_vars.h
 	$(CC) $(CFLAGS) ${INC_VTK} -c lyot.cpp
 main.o : main.cpp mesh.h pupil.h mask.h solver.h solver_krylov.h solver_lapack.h subs.h env_vars.h

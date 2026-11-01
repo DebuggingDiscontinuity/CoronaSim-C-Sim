@@ -41,6 +41,26 @@ std::complex<double> j_nl(long l) // j^{-l}
   return 0;
 }
 
+inline double J0(double x) {
+  double fnu = 0.0;
+  long n = 1, kode = 1;
+  double cyr=0.0, cyi=0.0;
+  long nz=0, ierr=0;
+  double xr=x, xi=0.0;
+  zbesj_(&xr, &xi, &fnu, &kode, &n, &cyr, &cyi, &nz, &ierr);
+  return cyr;
+}
+
+inline double J1(double x) {
+  double fnu = 1.0;
+  long n = 1, kode = 1;
+  double cyr=0.0, cyi=0.0;
+  long nz=0, ierr=0;
+  double xr=x, xi=0.0;
+  zbesj_(&xr, &xi, &fnu, &kode, &n, &cyr, &cyi, &nz, &ierr);
+  return cyr;
+}
+
 // sqrt: branch cut along positive real axis (pr)
 std::complex<double> sqrt_pr(std::complex<double> arg)
 {

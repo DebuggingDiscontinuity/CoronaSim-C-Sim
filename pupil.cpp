@@ -97,6 +97,7 @@ void pupil::Number_DoFs(long num_eig_calc)
   dof_tot_lyot = 0;
   for (long i=0; i<nodes_pupil.size(); ++i) {
     if (nodes_pupil[i].lyot) dof_nodes_pupil[i].lyotDofIdx = dof_tot_lyot++;
+    
   }
   long dummyIdx = dof_tot_lyot;
   if (dof_tot_lyot < nodes_pupil.size()) {
@@ -516,7 +517,7 @@ void pupil::Pupil_Solve()
                           // -1: search M0/2 lowest  eigenvalues - return search interval
                           //  1: search M0/2 largest eigenvalues - return search interval
     FEAST_fpm[42] = 1;    // Automatic switch from FEAST to IFEAST drivers (0:feast, 1:ifeast)
-    FEAST_fpm[44] = 1;    // Accuracy of BiCGStab in IFEAST ¦Ì = 10^{?fpm(45-1)} [default: 1]
+    FEAST_fpm[44] = 1;    // Accuracy of BiCGStab in IFEAST ï¿½ï¿½ = 10^{?fpm(45-1)} [default: 1]
     FEAST_fpm[45] = 40;   // Maximum #iterations for BiCGStab in IFEAST [default: 40]
 
     int ijob = -1; // initialization

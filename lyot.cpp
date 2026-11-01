@@ -44,6 +44,11 @@ void lyot::Initialize(params * ps)
 
 void lyot::Number_DoFs()
 {
+    // added code, could be wrong
+
+
+    // end of added code
+
   printf("\ninitializing lyot dofs ...\n");fflush(stdout);
 
   dof_nodes_lyot.resize(nodes_lyot.size());

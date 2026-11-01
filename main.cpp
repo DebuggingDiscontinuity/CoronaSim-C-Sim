@@ -47,6 +47,7 @@ int main(int argc, char **argv)
   printf("\nNumbering all DoFs...\n");fflush(stdout);
   pl.Number_DoFs(num_eig_calc);
   mk.Number_DoFs(num_eig_calc);
+  //lt.Number_DoFs(pl.nodes_pupil,pl.faces_pupil);
   lt.Number_DoFs();
   //ca.Number_DoFs();
 
@@ -206,13 +207,16 @@ int main(int argc, char **argv)
 //                          mk.num_mask_eval, mk.mask_faces.data(), mk.dof_tot_mask_eval,
 //                          mk.dof_nodes_mask_eval.data(), mk.sln_mask_eval,
 //                          mk.num_mask, mk.dof_tot_mask, mk.sln_mask_1Dk, mk.mask_seg_len);}
-  if (mk.mask_dim == 1) // 1.5-D mask problem in phi
-      {lt.Initialize_Mask(num_eig_calc, mk.mask_dim, 
+  //if (mk.mask_dim == 1) // 1.5-D mask problem in phi
+  // why is this only for phi? 
+    //  {
+    lt.Initialize_Mask(num_eig_calc, mk.mask_dim, 
                          mk.nodes_mask.size(), mk.nodes_mask.data(),
                          mk.faces_mask.size(), mk.faces_mask.data(),
                          mk.num_mask_eval, mk.mask_faces.data(), mk.dof_tot_mask_eval,
                          mk.dof_nodes_mask_eval.data(), mk.sln_mask_eval,
-                         mk.num_mask, mk.dof_tot_mask, mk.sln_mask_1Dphi, mk.mask_seg_len);}
+                         mk.num_mask, mk.dof_tot_mask, mk.sln_mask_1Dphi, mk.mask_seg_len);
+                        //}
 //   else if (mk.mask_dim == 2) // 2-D mask problem
 //       {lt.Initialize_Mask(num_eig_calc,
 //                          mk.nodes_mask.size(), mk.nodes_mask.data(),

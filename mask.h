@@ -36,8 +36,23 @@
 #include "params.h"
 #include "green.h"
 #include "pupil.h"
-
 #include "newton.h"
+#include "caches.h"
+#include "kdirproblem.h"
+
+#include <Problem.h>
+#include <Algorithm.h>
+#include <Solution.h>
+#include <Operator.h>
+#include <GDE3.h>
+#include <DifferentialEvolutionCrossover.h>
+#include <DifferentialEvolutionSelection.h>
+#include <ProblemFactory.h>
+#include <iostream>
+#include <time.h>
+#include <memory.h>
+
+
 
 #include "alglibinternal.h"
 #include "alglibmisc.h"
@@ -130,6 +145,8 @@ std::complex<double>                *sln_mask_1Dk_c;
   std::complex<double>  *rhs_mask_1Dphi;
   std::complex<double>  *sln_mask_1Dphi;
   std::complex<double>  *vortex_sln_mask_1Dphi;
+  std::complex<double>  *vortex_sln_mask_dis_1Dphi;
+  std::complex<double>  *sln_mask_bow_1Dphi;
 
   alglib::real_2d_array A_real_matrix,A_imag_matrix;
   alglib::real_1d_array b_real_matrix, x_real_matrix, b_imag_matrix, x_imag_matrix,x_total_matrix;
@@ -218,7 +235,7 @@ public:
   void Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eIdxIpt, long triNum, long nodNum, std::vector<double> &eig_Val);
 
   void Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, long triNum, long nodNum, std::vector<double> &eig_Val);
-
+  void Optimize_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, long triNum, long nodNum, std::vector<double> &eig_Val);
   void Pupil_to_Mask(std::string pupilDirName, std::vector<double> &eig_Val);
 
   void Finalize();

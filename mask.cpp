@@ -167,7 +167,6 @@ void mask::Number_DoFs(long num_eig_calc)
 
     }
 
-    std::cout << "mask.cpp number dofs, faces size: " << faces_mask.size() << std::endl;
 
     long num_elems_mask = faces_mask.size();
 
@@ -201,6 +200,7 @@ void mask::Initialize_Pupil(long num_eig_calc, node *nodes_pl, face *faces_pl, l
   dof_nodes_pupil = dof_nodes_pl;
 
   dof_tot_lyot    = dof_tot_ly;
+  //std::cout << "Line 203 in mask: dof_tot_lyot = " << dof_tot_lyot << std::endl;
 
   if (pupil_spectral == 1) {
     sln_mask_eval = new std::complex<double>[dof_tot_mask_eval*num_eig];
@@ -2671,14 +2671,23 @@ void mask::Assemble_Solve_Output_Complex_1D_k(std::string pupilDirName, long eId
     delete [] sln_mask_1Dk_c;
     sln_mask_1Dk_c = new std::complex<double>[dof_tot_mask];
 
+    // delete [] sln_mask_1Dk;
+    // sln_mask_1Dk = double[dof_tot_mask];
+
     printf("\n==========================================================\n");fflush(stdout);
-    printf("\nResidual calculated using a flat-top FPM: \n");fflush(stdout);
+    
     for (long jj = 0; jj < dof_tot_mask;  ++ jj) {
-      sln_mask_1Dk[jj] = 1.0;
+      sln_mask_1Dk_c[jj] = std::complex<double>(1.0,0.0);
     }
 
     lapack_solver ls;
-    ls.d_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dk, rhs_mask_1Dk, sln_mask_1Dk);
+    printf("\nResidual calculated using a flat-top FPM: \n");fflush(stdout);
+    ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dk_c, rhs_mask_1Dk_c, sln_mask_1Dk_c);
+    //printf("\n\n----------------------------------------------------------\n");fflush(stdout);
+    
+
+    
+    //ls.d_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dk, rhs_mask_1Dk, sln_mask_1Dk);
     printf("\n\n==========================================================\n");fflush(stdout);
  
     // a
@@ -2868,7 +2877,12 @@ void mask::Assemble_Solve_Output_Complex_1D_k(std::string pupilDirName, long eId
         
     }
 
-    Write_1D_k_complex(pupilDirName, 0, 0, 0);
+
+    printf("\nResidual calculated using an optimized FPM: \n");fflush(stdout);
+    double resd = ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dk_c, rhs_mask_1Dk_c, sln_mask_1Dk_c);
+    printf("\n\n----------------------------------------------------------\n");fflush(stdout);
+    
+    Write_1D_k_complex(pupilDirName, 0, 0, resd);
  
     delete [] mat_temp_c;
     delete [] vec_temp_c;
@@ -2886,7 +2900,7 @@ void mask::Assemble_Solve_Output_Complex_1D_k(std::string pupilDirName, long eId
 
   t1 = omp_get_wtime();
 
-  long expNum = 2; // Number of export quantities
+  long expNum = 3; // Number of export quantities
 
   float ** fieldExp;
   fieldExp = new float * [expNum];
@@ -2973,6 +2987,154 @@ void mask::Assemble_Solve_Output_Complex_1D_k(std::string pupilDirName, long eId
     }
 
     // == Calculate Scatter ==
+
+    std::complex<double> *vec_temp; vec_temp = new std::complex<double>[dof_tot_lyot];
+
+    for (int idx = 0; idx < 1; ++idx) {
+
+      printf("\n\nCharge Index: %i\n", idx+1);fflush(stdout);
+
+      //for (long ii = 0; ii < dof_tot_mask; ++ii) sln_mask_1Dk_c[ii] = sln_array[idx][ii];
+
+      CBLAS_TRANSPOSE transa = CblasNoTrans;
+      double alpha = 1.0, beta  = 0.0;
+      // y := alpha*A*x + beta*y
+      cblas_zgemv ( CblasRowMajor, transa, dof_tot_lyot, dof_tot_mask, &alpha, mat_mask_1Dk_c, dof_tot_mask, sln_mask_1Dk_c, 1, &beta, vec_temp, 1);
+     
+      for (long inode = 0; inode < nodNum; ++ inode) {
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+       // if (rowdof >= dof_tot_lyot) continue;
+        fieldExp[idx+1][inode] = std::abs(vec_temp[rowdof]);
+      }
+     
+      progressCnt = 0; progress = 0;
+      #pragma omp parallel for default(none) shared(idx,std::cout,stdout,nodNum,fieldExp,eigIdx,progressCnt,progress) schedule(guided) num_threads(maxNumThreads)
+      for (long inode = 0; inode < nodNum; ++ inode) {
+     
+        #pragma omp critical
+        {
+          long pgs = long(progressCnt*100/nodNum);
+          if (pgs == progress) {
+            printf("%i%% ", progress);fflush(stdout);
+            ++ progress;
+          }
+          ++progressCnt;
+        }
+     
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+        //if (rowdof < dof_tot_lyot) continue;
+       
+        long threadID = omp_get_thread_num();
+       
+        nym::Vector<double,3> splxPil;         // simplex coordinate
+        nym::Vector<double,2> splxSrc;         // simplex coordinate
+        double                wtSrc, wtPil;    // weights
+        nym::Vector<double,3> rFld,  rPil;     // field position vector
+        double                rSrc;            // source position (k)
+        std::vector<double>   jSfun,  jPfun;   // testing and basis functions
+        double                jacSrc, jacPil;  // Jacobian
+        std::vector<long>     pildofs(dim_node);
+        long                  dof;
+     
+        std::complex<double> eigenfunc = 0.0;
+     
+        rFld = nodes_pupil[inode].coords[0], nodes_pupil[inode].coords[1], nodes_pupil[inode].coords[2];
+     
+        for (long maskColIdx = 0; maskColIdx < num_mask; ++ maskColIdx) {
+     
+          for (long jj=0; jj<nplb; ++jj) {
+     
+            splxSrc = plb.data(jj,0), 1.0-plb.data(jj,0);
+            lin_trans_1D(splxSrc.data(),rSrc,mask_seg_len,maskColIdx,jacSrc);
+            wtSrc = plb.data(jj,1)*jacSrc;
+            jSfun.resize(dim_node_1D);
+            for (long i=0; i<dim_node_1D; ++i) jSfun[i] = splxSrc[i];
+     
+            // =============================================================
+            // Calculate the kernal of integration
+            std::complex<double> kernel = 0.0;
+            for (long pIdx = 0; pIdx < num_pupil; ++ pIdx) {
+            
+              long cIdx = pupil_faces[pIdx];
+            
+              for (long j=0; j<dim_node; ++j) {
+                pildofs[j] = dof_nodes_pupil[faces_pupil[cIdx].vertices[j]].dofIdx;
+                if (pildofs[j] < 0) {printf("\n\tpildofs[j] = %i", pildofs[j]);fflush(stdout);}
+              }
+            
+              for (long kk=0; kk<npqb; ++kk) {
+            
+                splxPil = pqb.data(kk,0), pqb.data(kk,1), pqb.data(kk,2);
+                tri_trans(splxPil.data(),rPil,faces_pupil[cIdx],nodes_pupil,jacPil);
+                wtPil = pqb.data(kk,3)*0.5*jacPil;
+                node_func_point(splxPil, dim_node, jPfun);
+            
+                std::complex<double> pilFunc = std::complex<double>(kernel_func(0,rFld,rPil,rSrc),0.0);
+            
+                for (long nn=0; nn<dim_node; ++nn)
+                {
+                  kernel += jPfun[nn]*eig_Vec[pildofs[nn]*num_eig+eigIdx]*pilFunc*wtPil;
+                }
+              }
+            }
+            // =============================================================
+     
+            for (long nn=0; nn<dim_node_1D; ++nn) {
+              dof =  (maskColIdx + nn) % num_mask;
+              if (dof <= -1) {printf("\n\ndof error.\n\n");fflush(stdout);exit(1);}
+              eigenfunc += jSfun[nn]*kernel*wtSrc*sln_mask_1Dk_c[dof];
+            }
+          }
+        }
+     
+        fieldExp[idx+1][inode] = std::abs(eigenfunc);
+        fieldExp[idx+2][inode] = fieldExp[idx][inode] - fieldExp[idx+1][inode];
+      }
+     
+    }
+
+
+
+    delete [] vec_temp;
+
+
+    std::vector< const char* > export_names;
+    std::vector< std::string > export_name_strings;
+    export_names.resize(expNum);
+    export_name_strings.resize(expNum);
+    export_name_strings[0] = ("Scatter"); export_names[0] = export_name_strings[0].c_str();
+    // for (long jj = 0; jj < charge_repeat; ++ jj) {
+ 
+    //   long idx;
+    //   if (charge_repeat == 1) idx = param->mask_charge;
+    //   else                    idx = jj + 1;
+ 
+    //   export_name_strings[jj+1] = ("Scatter_" + std::to_string(idx));
+    //   export_names[jj+1] = export_name_strings[jj+1].c_str();
+    // }
+    export_name_strings[1] = ("Incident" );
+    export_names[1] = export_name_strings[1].c_str();
+
+    export_name_strings[2] = ("Total" );
+    export_names[2] = export_name_strings[2].c_str();
+
+    std::stringstream f_ss;
+    f_ss << num_eig-eigIdx; // starts from 1
+    std::string f_str(f_ss.str());
+
+    //std::stringstream i_ss;
+    //i_ss << iterCnt;
+    //std::string i_str(i_ss.str());
+
+    std::string fileName = maskDirName + "/MaskDesign_K_complex_Scattered_" + f_str; // + "_iter_" + i_str;
+
+    vtkOut.XMLDensityOutHighOrder(true, fileName.c_str(), eigValue, nodes_pupil, nodNum,
+                                  faces_pupil, triNum, export_names.data(), fieldExp, expNum);
+  
+
+  printf("\n\neigen-values, incident, and scattered fields exported.\n");fflush(stdout);
+  printf("\ntime for scatter export: %f.\n",omp_get_wtime()-t1);fflush(stdout);
+  
 
 //     double *vec_temp; vec_temp = new double[dof_tot_lyot];
 
@@ -3918,6 +4080,7 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
     long threadID = omp_get_thread_num();
 
     long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+    //std::cout << "Line 3920 in mask: rowdof = " << rowdof << std::endl;
     if (rowdof <  0) {printf("\n\nMask Design -- Lyot dof label error.\n\n");fflush(stdout);exit(1);}
     if (rowdof >= dof_tot_lyot) continue;
     
@@ -4126,6 +4289,8 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
     delete [] sln_mask_1Dphi;
     sln_mask_1Dphi = new std::complex<double>[dof_tot_mask];
     vortex_sln_mask_1Dphi = new std::complex<double>[dof_tot_mask];
+    vortex_sln_mask_dis_1Dphi = new std::complex<double>[dof_tot_mask];
+    sln_mask_bow_1Dphi = new std::complex<double>[dof_tot_mask];
 
     lapack_solver ls;
 
@@ -4138,8 +4303,11 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
     ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dphi, rhs_mask_1Dphi, sln_mask_1Dphi);
     printf("\n\n==========================================================\n");fflush(stdout);
 
-    if (param->mask_charge == 0) charge_repeat = 1; //6 // calculate charge number from 1 to 6
-    else                         charge_repeat = param->mask_charge ;
+    // if (param->mask_charge == 0) charge_repeat = 1; //6 // calculate charge number from 1 to 6
+    // else                         charge_repeat = param->mask_charge ;
+
+    charge_repeat = 1; //6 // calculate charge number from 1 to 6
+    
  
     sln_array.resize(charge_repeat);
     sln_array_amp.resize(charge_repeat);
@@ -4163,9 +4331,9 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
       long charge;
       //if (charge_repeat == 1) charge = param->mask_charge;
       //else                    charge = idx+1;
-      charge = 1;
+      charge = param->mask_charge;
       long dof = dof_tot_mask/charge;
-      long slice  = dof/charge_repeat;
+      //long slice  = dof/charge;
 
        std::complex<double> *mat_temC; mat_temC = new std::complex<double>[dof_tot_lyot*dof];
       for (long ii = 0; ii < dof_tot_lyot*dof; ++ii) mat_temC[ii] = 0.0;
@@ -4324,9 +4492,9 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
         for (long ii = 0; ii < dof * 2; ++ii)
         {
             if (ii < dof)
-                x_total_matrix(ii) = 0.99; // inital guess for real part
+                x_total_matrix(ii) = 0.5; // inital guess for real part
             else
-                x_total_matrix(ii) = 0.99; // inital guess for imaginary part
+                x_total_matrix(ii) = 0.5; // inital guess for imaginary part
             scale(ii) = 1.0;           // scaling factor
             x_results(ii) = -10.0;
         }
@@ -4348,42 +4516,8 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
                 nu(ii) = 1.0; // upper bound, inclusive
             }
 
-
-        for (int kk = 0; kk < charge_repeat; ++kk)
-        {
-            if (x_results(1) != -10.0)
-            {
-                if (param->force_phase)
-                {
-                    if (kk < (charge_repeat / 2)) // else, do nothing
-                    {
-                        for (int jj = 0; jj < (slice * kk); ++jj)
-                        {
-                            nl(jj) = x_results(jj);             // lower bound, inclusive
-                            nu(jj) = x_results(jj);             // upper bound, inclusive
-                            nl(jj + dof) = x_results(jj + dof); // lower bound, inclusive
-                            nu(jj + dof) = x_results(jj + dof); // upper bound, inclusive
-                            
-                            nl(jj+0.5*dof) = -1.0*x_results(jj); // lower bound, inclusive
-                            nu(jj+0.5*dof) = -1.0*x_results(jj); // upper bound, inclusive
-                            nl(jj + 1.5*dof) = -1.0*x_results(jj + dof); // lower bound, inclusive
-                            nu(jj + 1.5*dof) = -1.0*x_results(jj + dof); // upper bound, inclusive
-                        }
-                    }
-                }
-                else
-                {
-                    for (int jj = 0; jj < (slice * kk); ++jj)
-                    {
-                        nl(jj) = x_results(jj);             // lower bound, inclusive
-                        nu(jj) = x_results(jj);             // upper bound, inclusive
-                        nl(jj + dof) = x_results(jj + dof); // lower bound, inclusive
-                        nu(jj + dof) = x_results(jj + dof); // upper bound, inclusive
-                    }
-                }
-            }
-
-            try
+        
+        try
             {
 
                 // for (long jj = 0; jj < dof_tot_mask;  ++ jj) {
@@ -4418,9 +4552,49 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
             {
                 printf("ALGLIB exception with message '%s'\n", alglib_exception.msg.c_str());
             }
+
+        for (int kk = 0; kk < charge; ++kk)
+        {
+
+            //dof_tot_mask
+            // if (x_results(1) != -10.0)
+            // {
+            //     if (param->force_phase)
+            //     {
+            //         if (kk < (charge / 2)) // else, do nothing
+            //         {
+            //             for (int jj = 0; jj < (slice * kk); ++jj)
+            //             {
+            //                 nl(jj) = x_results(jj);             // lower bound, inclusive
+            //                 nu(jj) = x_results(jj);             // upper bound, inclusive
+            //                 nl(jj + dof) = x_results(jj + dof); // lower bound, inclusive
+            //                 nu(jj + dof) = x_results(jj + dof); // upper bound, inclusive
+                            
+            //                 nl(jj+0.5*dof) = -1.0*x_results(jj); // lower bound, inclusive
+            //                 nu(jj+0.5*dof) = -1.0*x_results(jj); // upper bound, inclusive
+            //                 nl(jj + 1.5*dof) = -1.0*x_results(jj + dof); // lower bound, inclusive
+            //                 nu(jj + 1.5*dof) = -1.0*x_results(jj + dof); // upper bound, inclusive
+            //             }
+            //         }
+            //     }
+            //     else
+            //     {
+            //         for (int jj = 0; jj < (slice * kk); ++jj)
+            //         {
+            //             nl(jj) = x_results(jj);             // lower bound, inclusive
+            //             nu(jj) = x_results(jj);             // upper bound, inclusive
+            //             nl(jj + dof) = x_results(jj + dof); // lower bound, inclusive
+            //             nu(jj + dof) = x_results(jj + dof); // upper bound, inclusive
+            //         }
+            //     }
+            // }
+
+
+
+            
         }
     }
-    else
+    else //polar
     {
         x_total_matrix.setlength(dof * 2);
         nl.setlength(dof * 3 + 1);
@@ -4522,17 +4696,59 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
       
       printf("\n\n----------------------------------------------------------\n");fflush(stdout);
 
-      for (int kk = 0; kk < charge_repeat; ++kk)
-        {    double inc = (2*M_PI)/slice;
-            for (long jj = 0; jj < slice;  ++ jj)  
-            {   double curr_angle = inc*jj;
-                vortex_sln_mask_1Dphi[slice*kk+jj] = std::complex<double>(cos(curr_angle), sin(curr_angle));
+      for (int kk = 0; kk < charge; ++kk)
+        {    double inc = (2*M_PI)/dof;
+            for (long jj = 0; jj < dof;  ++jj)  
+            {   double curr_angle = inc*double(jj);
+                vortex_sln_mask_1Dphi[dof*(kk)+jj] = std::complex<double>(cos(curr_angle), sin(curr_angle));
             }}
 
-      printf("\nResidual calculated using an equivalent vortex mask: \n");fflush(stdout);
+      printf("\nResidual calculated using an equivalent continuous vortex mask: \n");fflush(stdout);
       res_array_vortex[idx] = ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dphi, rhs_mask_1Dphi, vortex_sln_mask_1Dphi);
+      
+      printf("\n\n----------------------------------------------------------\n");fflush(stdout);
+
+      
+      for (int kk = 0; kk < charge; ++kk)
+        {  double curr_angle;
+            if (charge % 2 == 0) //even
+                curr_angle = M_PI;
+            else //odd
+                curr_angle = 0;
+            for (long jj = 0; jj < dof;  ++jj) 
+            {vortex_sln_mask_dis_1Dphi[dof*(kk)+jj] = std::complex<double>(cos(curr_angle), sin(curr_angle));}
+        }
+
+      printf("\nResidual calculated using an equivalent discrete vortex mask: \n");fflush(stdout);
+      res_array_vortex[idx] = ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dphi, rhs_mask_1Dphi, vortex_sln_mask_dis_1Dphi);
       //rank_dummy[idx] = 1.0;
       
+       printf("\n\n----------------------------------------------------------\n");fflush(stdout);
+
+    //    long inc = (2*M_PI)/dof_tot_mask;
+    //   for (long jj = 0; jj < dof_tot_mask;  ++ jj) 
+    //   { 
+    //     long angle_deg = inc*0.5*(jj+1);
+    //     angle_deg = fmod(angle_deg, 360.0); //halfway through the slice 
+    // if (angle_deg < 0) angle_deg += 360.0;
+
+    // // Return 0 if angle is in either excluded range
+    // bool in_block_1 = (angle_deg >= 165.0 && angle_deg <= 195.0);
+    // bool in_block_2 = (angle_deg >= 345.0 || angle_deg <= 15.0); // Wraparound handled here
+
+    // if (in_block_1 || in_block_2) {
+    //     sln_mask_bow_1Dphi[jj] = std::complex<double>(0, 0);
+    // } else {
+    //     sln_mask_bow_1Dphi[jj] = std::complex<double>(1, 0);
+    // }}
+            
+        
+
+    //   printf("\nResidual calculated using a bowtie mask: \n");fflush(stdout);
+    //   res_array[idx] = ls.z_residual(dof_tot_lyot, dof_tot_mask, mat_mask_1Dphi, rhs_mask_1Dphi, sln_mask_bow_1Dphi);
+      //rank_dummy[idx] = 1.0;
+      
+
       printf("\n\n----------------------------------------------------------\n");fflush(stdout);
      
       printf("\nLeast square problem solved.\n" );fflush(stdout);
@@ -4557,7 +4773,7 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
     
     Write_1D_phi_charge(pupilDirName, charge_repeat, sln_array, res_array.data());
     //Write_1D_phi_charge(pupilDirName, charge_repeat, sln_array_amp, sln_array_pha, res_array.data());
-
+    //std::cout << "Here1" <<endl;
   }
 
 
@@ -4566,8 +4782,8 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
 
   t1 = omp_get_wtime();
 
-  long expNum = charge_repeat+1; // Number of export quantities
-
+  long expNum = 3; // Number of export quantities
+  long charge = param->mask_charge;
   float ** fieldExp;
   fieldExp = new float * [expNum];
   for (long ii = 0; ii < expNum; ++ ii) {
@@ -4659,7 +4875,7 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
 
     std::complex<double> *vec_temp; vec_temp = new std::complex<double>[dof_tot_lyot];
 
-    for (int idx = 0; idx < charge_repeat; ++idx) {
+    for (int idx = 0; idx < 1; ++idx) {
 
       printf("\n\nCharge Index: %i\n", idx+1);fflush(stdout);
 
@@ -4672,8 +4888,166 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
      
       for (long inode = 0; inode < nodNum; ++ inode) {
         long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
-        if (rowdof >= dof_tot_lyot) continue;
+       // if (rowdof >= dof_tot_lyot) continue;
         fieldExp[idx+1][inode] = std::abs(vec_temp[rowdof]);
+      }
+     
+      progressCnt = 0; progress = 0;
+      #pragma omp parallel for default(none) shared(idx,std::cout,stdout,nodNum,fieldExp,eigIdx,progressCnt,progress) schedule(guided) num_threads(maxNumThreads)
+      for (long inode = 0; inode < nodNum; ++ inode) {
+     
+        #pragma omp critical
+        {
+          long pgs = long(progressCnt*100/nodNum);
+          if (pgs == progress) {
+            printf("%i%% ", progress);fflush(stdout);
+            ++ progress;
+          }
+          ++progressCnt;
+        }
+     
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+        //if (rowdof < dof_tot_lyot) continue;
+       
+        long threadID = omp_get_thread_num();
+       
+        nym::Vector<double,3> splxPil;         // simplex coordinate
+        nym::Vector<double,2> splxSrc;         // simplex coordinate
+        double                wtSrc, wtPil;    // weights
+        nym::Vector<double,3> rFld,  rPil;     // field position vector
+        double                rSrc;            // source position (k)
+        std::vector<double>   jSfun,  jPfun;   // testing and basis functions
+        double                jacSrc, jacPil;  // Jacobian
+        std::vector<long>     pildofs(dim_node);
+        long                  dof;
+     
+        std::complex<double> eigenfunc = 0.0;
+     
+        rFld = nodes_pupil[inode].coords[0], nodes_pupil[inode].coords[1], nodes_pupil[inode].coords[2];
+     
+        for (long maskColIdx = 0; maskColIdx < num_mask; ++ maskColIdx) {
+     
+          for (long jj=0; jj<nplb; ++jj) {
+     
+            splxSrc = plb.data(jj,0), 1.0-plb.data(jj,0);
+            lin_trans_1D(splxSrc.data(),rSrc,mask_seg_len,maskColIdx,jacSrc);
+            wtSrc = plb.data(jj,1)*jacSrc;
+            jSfun.resize(dim_node_1D);
+            for (long i=0; i<dim_node_1D; ++i) jSfun[i] = splxSrc[i];
+     
+            // =============================================================
+            // Calculate the kernal of integration
+            std::complex<double> kernel = 0.0;
+            for (long pIdx = 0; pIdx < num_pupil; ++ pIdx) {
+            
+              long cIdx = pupil_faces[pIdx];
+            
+              for (long j=0; j<dim_node; ++j) {
+                pildofs[j] = dof_nodes_pupil[faces_pupil[cIdx].vertices[j]].dofIdx;
+                if (pildofs[j] < 0) {printf("\n\tpildofs[j] = %i", pildofs[j]);fflush(stdout);}
+              }
+            
+              for (long kk=0; kk<npqb; ++kk) {
+            
+                splxPil = pqb.data(kk,0), pqb.data(kk,1), pqb.data(kk,2);
+                tri_trans(splxPil.data(),rPil,faces_pupil[cIdx],nodes_pupil,jacPil);
+                wtPil = pqb.data(kk,3)*0.5*jacPil;
+                node_func_point(splxPil, dim_node, jPfun);
+            
+                std::complex<double> pilFunc = kernel_func_phi(rFld, rPil, K0, rSrc);
+            
+                for (long nn=0; nn<dim_node; ++nn)
+                {
+                  kernel += jPfun[nn]*eig_Vec[pildofs[nn]*num_eig+eigIdx]*pilFunc*wtPil;
+                }
+              }
+            }
+            // =============================================================
+     
+            for (long nn=0; nn<dim_node_1D; ++nn) {
+              dof =  (maskColIdx + nn) % num_mask;
+              if (dof <= -1) {printf("\n\ndof error.\n\n");fflush(stdout);exit(1);}
+              eigenfunc += jSfun[nn]*kernel*wtSrc*sln_mask_1Dphi[dof];
+            }
+          }
+        }
+     
+        fieldExp[idx+1][inode] = std::abs(eigenfunc);
+        fieldExp[idx+2][inode] = fieldExp[idx][inode] - fieldExp[idx+1][inode];
+      }
+     
+    }
+
+
+
+    delete [] vec_temp;
+
+
+    std::vector< const char* > export_names;
+    std::vector< std::string > export_name_strings;
+    export_names.resize(expNum);
+    export_name_strings.resize(expNum);
+    export_name_strings[0] = ("Scatter"); export_names[0] = export_name_strings[0].c_str();
+    // for (long jj = 0; jj < charge_repeat; ++ jj) {
+ 
+    //   long idx;
+    //   if (charge_repeat == 1) idx = param->mask_charge;
+    //   else                    idx = jj + 1;
+ 
+    //   export_name_strings[jj+1] = ("Scatter_" + std::to_string(idx));
+    //   export_names[jj+1] = export_name_strings[jj+1].c_str();
+    // }
+    export_name_strings[1] = ("Incident" );
+    export_names[1] = export_name_strings[1].c_str();
+
+    export_name_strings[2] = ("Total" );
+    export_names[2] = export_name_strings[2].c_str();
+
+    std::stringstream f_ss;
+    f_ss << num_eig-eigIdx; // starts from 1
+    std::string f_str(f_ss.str());
+
+    //std::stringstream i_ss;
+    //i_ss << iterCnt;
+    //std::string i_str(i_ss.str());
+
+    std::string fileName = maskDirName + "/MaskDesign_phi_Scattered_" + f_str; // + "_iter_" + i_str;
+
+    vtkOut.XMLDensityOutHighOrder(true, fileName.c_str(), eigValue, nodes_pupil, nodNum,
+                                  faces_pupil, triNum, export_names.data(), fieldExp, expNum);
+  
+
+  printf("\n\neigen-values, incident, and scattered fields exported.\n");fflush(stdout);
+  printf("\ntime for scatter export: %f.\n",omp_get_wtime()-t1);fflush(stdout);
+  
+
+  // == Calculate Scatter for Vortex Mask==
+std::vector< const char* > export_names_v;
+    std::vector< std::string > export_name_strings_v;
+    std::stringstream f_ss_v;
+    std::string fileName_v;
+
+ if(0){  //(charge != 1)
+    delete [] sln_mask_1Dphi;
+    sln_mask_1Dphi = new std::complex<double>[dof_tot_mask];
+
+    std::complex<double> *vec_temp_vortex; vec_temp_vortex = new std::complex<double>[dof_tot_lyot];
+
+    for (int idx = 0; idx < 1; ++idx) {
+
+      printf("\n\nCharge Index: %i\n", idx+1);fflush(stdout);
+
+      for (long ii = 0; ii < dof_tot_mask; ++ii) sln_mask_1Dphi[ii] = vortex_sln_mask_1Dphi[ii];
+
+      CBLAS_TRANSPOSE transa = CblasNoTrans;
+      double alpha = 1.0, beta  = 0.0;
+      // y := alpha*A*x + beta*y
+      cblas_zgemv ( CblasRowMajor, transa, dof_tot_lyot, dof_tot_mask, &alpha, mat_mask_1Dphi, dof_tot_mask, sln_mask_1Dphi, 1, &beta, vec_temp_vortex, 1);
+     
+      for (long inode = 0; inode < nodNum; ++ inode) {
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+       // if (rowdof >= dof_tot_lyot) continue;
+        fieldExp[idx+1][inode] = std::abs(vec_temp_vortex[rowdof]);
       }
      
       progressCnt = 0; progress = 0;
@@ -4757,46 +5131,352 @@ void mask::Assemble_Solve_Output_alglib_1D_phi(std::string pupilDirName, long eI
         }
      
         fieldExp[idx+1][inode] = std::abs(eigenfunc);
+        fieldExp[idx+2][inode] = fieldExp[idx][inode] - fieldExp[idx+1][inode];
       }
      
     }
 
-    delete [] vec_temp;
+    delete [] vec_temp_vortex;
 
 
-    std::vector< const char* > export_names;
-    std::vector< std::string > export_name_strings;
-    export_names.resize(expNum);
-    export_name_strings.resize(expNum);
-    export_name_strings[0] = ("Incident"); export_names[0] = export_name_strings[0].c_str();
-    for (long jj = 0; jj < charge_repeat; ++ jj) {
+    
+    export_names_v.resize(expNum);
+    export_name_strings_v.resize(expNum);
+    export_name_strings_v[0] = ("Scatter"); export_names_v[0] = export_name_strings_v[0].c_str();
+    // for (long jj = 0; jj < charge_repeat; ++ jj) {
  
-      long idx;
-      if (charge_repeat == 1) idx = param->mask_charge;
-      else                    idx = jj + 1;
+    //   long idx;
+    //   if (charge_repeat == 1) idx = param->mask_charge;
+    //   else                    idx = jj + 1;
  
-      export_name_strings[jj+1] = ("Scatter_" + std::to_string(idx));
-      export_names[jj+1] = export_name_strings[jj+1].c_str();
-    }
+    //   export_name_strings_v[jj+1] = ("Scatter_" + std::to_string(idx));
+    //   export_names_v[jj+1] = export_name_strings_v[jj+1].c_str();
+    // }
+    export_name_strings_v[1] = ("Incident" );
+    export_names_v[1] = export_name_strings_v[1].c_str();
 
-    std::stringstream f_ss;
-    f_ss << num_eig-eigIdx; // starts from 1
-    std::string f_str(f_ss.str());
+    export_name_strings_v[2] = ("Total" );
+    export_names_v[2] = export_name_strings_v[2].c_str();
+
+    
+    f_ss_v << charge; // starts from 1
+    std::string f_str_v(f_ss_v.str());
 
     //std::stringstream i_ss;
     //i_ss << iterCnt;
     //std::string i_str(i_ss.str());
 
-    std::string fileName = maskDirName + "/MaskDesign_phi_Scattered_" + f_str; // + "_iter_" + i_str;
+    fileName_v = maskDirName + "/MaskDesign_Vortex_Continuous_Scattered_Charge_" + f_str_v; // + "_iter_" + i_str;
 
-    vtkOut.XMLDensityOutHighOrder(true, fileName.c_str(), eigValue, nodes_pupil, nodNum,
-                                  faces_pupil, triNum, export_names.data(), fieldExp, expNum);
-  }
-
-  printf("\n\neigen-values, incident, and scattered fields exported.\n");fflush(stdout);
-  printf("\ntime for scatter export: %f.\n",omp_get_wtime()-t1);fflush(stdout);
+    vtkOut.XMLDensityOutHighOrder(true, fileName_v.c_str(), 1, nodes_pupil, nodNum,
+                                  faces_pupil, triNum, export_names_v.data(), fieldExp, expNum);
   
+ 
+   // == Calculate Scatter for Discrete Vortex Mask==
+
+    delete [] sln_mask_1Dphi;
+    sln_mask_1Dphi = new std::complex<double>[dof_tot_mask];
+
+    //delete [] vec_temp_vortex;
+    std::complex<double> *vec_temp_vortex_dis; 
+    vec_temp_vortex_dis = new std::complex<double>[dof_tot_lyot];
+
+    for (int idx = 0; idx < 1; ++idx) {
+
+      printf("\n\nCharge Index: %i\n", idx+1);fflush(stdout);
+
+      for (long ii = 0; ii < dof_tot_mask; ++ii) sln_mask_1Dphi[ii] = vortex_sln_mask_dis_1Dphi[ii];
+
+      CBLAS_TRANSPOSE transa = CblasNoTrans;
+      double alpha = 1.0, beta  = 0.0;
+      // y := alpha*A*x + beta*y
+      cblas_zgemv ( CblasRowMajor, transa, dof_tot_lyot, dof_tot_mask, &alpha, mat_mask_1Dphi, dof_tot_mask, sln_mask_1Dphi, 1, &beta, vec_temp_vortex_dis, 1);
+     
+      for (long inode = 0; inode < nodNum; ++ inode) {
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+       // if (rowdof >= dof_tot_lyot) continue;
+        fieldExp[idx+1][inode] = std::abs(vec_temp_vortex_dis[rowdof]);
+      }
+     
+      progressCnt = 0; progress = 0;
+      #pragma omp parallel for default(none) shared(idx,std::cout,stdout,nodNum,fieldExp,eigIdx,progressCnt,progress) schedule(guided) num_threads(maxNumThreads)
+      for (long inode = 0; inode < nodNum; ++ inode) {
+     
+        #pragma omp critical
+        {
+          long pgs = long(progressCnt*100/nodNum);
+          if (pgs == progress) {
+            printf("%i%% ", progress);fflush(stdout);
+            ++ progress;
+          }
+          ++progressCnt;
+        }
+     
+        long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+        if (rowdof < dof_tot_lyot) continue;
+       
+        long threadID = omp_get_thread_num();
+       
+        nym::Vector<double,3> splxPil;         // simplex coordinate
+        nym::Vector<double,2> splxSrc;         // simplex coordinate
+        double                wtSrc, wtPil;    // weights
+        nym::Vector<double,3> rFld,  rPil;     // field position vector
+        double                rSrc;            // source position (k)
+        std::vector<double>   jSfun,  jPfun;   // testing and basis functions
+        double                jacSrc, jacPil;  // Jacobian
+        std::vector<long>     pildofs(dim_node);
+        long                  dof;
+     
+        std::complex<double> eigenfunc = 0.0;
+     
+        rFld = nodes_pupil[inode].coords[0], nodes_pupil[inode].coords[1], nodes_pupil[inode].coords[2];
+     
+        for (long maskColIdx = 0; maskColIdx < num_mask; ++ maskColIdx) {
+     
+          for (long jj=0; jj<nplb; ++jj) {
+     
+            splxSrc = plb.data(jj,0), 1.0-plb.data(jj,0);
+            lin_trans_1D(splxSrc.data(),rSrc,mask_seg_len,maskColIdx,jacSrc);
+            wtSrc = plb.data(jj,1)*jacSrc;
+            jSfun.resize(dim_node_1D);
+            for (long i=0; i<dim_node_1D; ++i) jSfun[i] = splxSrc[i];
+     
+            // =============================================================
+            // Calculate the kernal of integration
+            std::complex<double> kernel = 0.0;
+            for (long pIdx = 0; pIdx < num_pupil; ++ pIdx) {
+            
+              long cIdx = pupil_faces[pIdx];
+            
+              for (long j=0; j<dim_node; ++j) {
+                pildofs[j] = dof_nodes_pupil[faces_pupil[cIdx].vertices[j]].dofIdx;
+                if (pildofs[j] < 0) {printf("\n\tpildofs[j] = %i", pildofs[j]);fflush(stdout);}
+              }
+            
+              for (long kk=0; kk<npqb; ++kk) {
+            
+                splxPil = pqb.data(kk,0), pqb.data(kk,1), pqb.data(kk,2);
+                tri_trans(splxPil.data(),rPil,faces_pupil[cIdx],nodes_pupil,jacPil);
+                wtPil = pqb.data(kk,3)*0.5*jacPil;
+                node_func_point(splxPil, dim_node, jPfun);
+            
+                std::complex<double> pilFunc = kernel_func_phi(rFld, rPil, K0, rSrc);
+            
+                for (long nn=0; nn<dim_node; ++nn)
+                {
+                  kernel += jPfun[nn]*eig_Vec[pildofs[nn]*num_eig+eigIdx]*pilFunc*wtPil;
+                }
+              }
+            }
+            // =============================================================
+     
+            for (long nn=0; nn<dim_node_1D; ++nn) {
+              dof =  (maskColIdx + nn) % num_mask;
+              if (dof <= -1) {printf("\n\ndof error.\n\n");fflush(stdout);exit(1);}
+              eigenfunc += jSfun[nn]*kernel*wtSrc*sln_mask_1Dphi[dof];
+            }
+          }
+        }
+     
+        fieldExp[idx+1][inode] = std::abs(eigenfunc);
+        fieldExp[idx+2][inode] = fieldExp[idx][inode] - fieldExp[idx+1][inode];
+      }
+     
+    }
+
+    delete [] vec_temp_vortex_dis;
+
+
+    //std::vector< const char* > export_names_v;
+    //std::vector< std::string > export_name_strings_v;
+    export_names_v.resize(expNum);
+    export_name_strings_v.resize(expNum);
+    export_name_strings_v[0] = ("Scatter"); export_names_v[0] = export_name_strings_v[0].c_str();
+    // for (long jj = 0; jj < charge_repeat; ++ jj) {
+ 
+    //   long idx;
+    //   if (charge_repeat == 1) idx = param->mask_charge;
+    //   else                    idx = jj + 1;
+ 
+    //   export_name_strings_v[jj+1] = ("Scatter_" + std::to_string(idx));
+    //   export_names_v[jj+1] = export_name_strings_v[jj+1].c_str();
+    // }
+   export_name_strings_v[1] = ("Incident" );
+    export_names_v[1] = export_name_strings_v[1].c_str();
+
+    export_name_strings_v[2] = ("Total" );
+    export_names_v[2] = export_name_strings_v[2].c_str();
+
+    //std::stringstream f_ss_v;
+    //f_ss_v << num_eig-eigIdx; // starts from 1
+    //std::string f_str_v(f_ss_v.str());
+
+    //std::stringstream i_ss;
+    //i_ss << iterCnt;
+    //std::string i_str(i_ss.str());
+
+    /*std::string */ fileName_v = maskDirName + "/MaskDesign_Vortex_Discrete_Scattered_Charge_" + f_str_v; // + "_iter_" + i_str;
+
+    vtkOut.XMLDensityOutHighOrder(true, fileName_v.c_str(), 1, nodes_pupil, nodNum,
+                                  faces_pupil, triNum, export_names_v.data(), fieldExp, expNum);
 }
+  // == Calculate Scatter for Bowtie Vortex Mask==
+
+//     delete [] sln_mask_1Dphi;
+//     sln_mask_1Dphi = new std::complex<double>[dof_tot_mask];
+
+//     //delete [] vec_temp_vortex;
+//     std::complex<double> *vec_temp_bow; 
+//     vec_temp_bow = new std::complex<double>[dof_tot_lyot];
+
+//     for (int idx = 0; idx < 1; ++idx) {
+
+//       printf("\n\nCharge Index: %i\n", idx+1);fflush(stdout);
+
+//       for (long ii = 0; ii < dof_tot_mask; ++ii) sln_mask_1Dphi[ii] = sln_mask_bow_1Dphi[ii];
+
+//       CBLAS_TRANSPOSE transa = CblasNoTrans;
+//       double alpha = 1.0, beta  = 0.0;
+//       // y := alpha*A*x + beta*y
+//       cblas_zgemv ( CblasRowMajor, transa, dof_tot_lyot, dof_tot_mask, &alpha, mat_mask_1Dphi, dof_tot_mask, sln_mask_1Dphi, 1, &beta, vec_temp_bow, 1);
+     
+//       for (long inode = 0; inode < nodNum; ++ inode) {
+//         long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+//        // if (rowdof >= dof_tot_lyot) continue;
+//         fieldExp[idx+1][inode] = std::abs(vec_temp_bow[rowdof]);
+//       }
+     
+//       progressCnt = 0; progress = 0;
+//       #pragma omp parallel for default(none) shared(idx,std::cout,stdout,nodNum,fieldExp,eigIdx,progressCnt,progress) schedule(guided) num_threads(maxNumThreads)
+//       for (long inode = 0; inode < nodNum; ++ inode) {
+     
+//         #pragma omp critical
+//         {
+//           long pgs = long(progressCnt*100/nodNum);
+//           if (pgs == progress) {
+//             printf("%i%% ", progress);fflush(stdout);
+//             ++ progress;
+//           }
+//           ++progressCnt;
+//         }
+     
+//         long rowdof = dof_nodes_pupil[inode].lyotDofIdx;
+//         if (rowdof < dof_tot_lyot) continue;
+       
+//         long threadID = omp_get_thread_num();
+       
+//         nym::Vector<double,3> splxPil;         // simplex coordinate
+//         nym::Vector<double,2> splxSrc;         // simplex coordinate
+//         double                wtSrc, wtPil;    // weights
+//         nym::Vector<double,3> rFld,  rPil;     // field position vector
+//         double                rSrc;            // source position (k)
+//         std::vector<double>   jSfun,  jPfun;   // testing and basis functions
+//         double                jacSrc, jacPil;  // Jacobian
+//         std::vector<long>     pildofs(dim_node);
+//         long                  dof;
+     
+//         std::complex<double> eigenfunc = 0.0;
+     
+//         rFld = nodes_pupil[inode].coords[0], nodes_pupil[inode].coords[1], nodes_pupil[inode].coords[2];
+     
+//         for (long maskColIdx = 0; maskColIdx < num_mask; ++ maskColIdx) {
+     
+//           for (long jj=0; jj<nplb; ++jj) {
+     
+//             splxSrc = plb.data(jj,0), 1.0-plb.data(jj,0);
+//             lin_trans_1D(splxSrc.data(),rSrc,mask_seg_len,maskColIdx,jacSrc);
+//             wtSrc = plb.data(jj,1)*jacSrc;
+//             jSfun.resize(dim_node_1D);
+//             for (long i=0; i<dim_node_1D; ++i) jSfun[i] = splxSrc[i];
+     
+//             // =============================================================
+//             // Calculate the kernal of integration
+//             std::complex<double> kernel = 0.0;
+//             for (long pIdx = 0; pIdx < num_pupil; ++ pIdx) {
+            
+//               long cIdx = pupil_faces[pIdx];
+            
+//               for (long j=0; j<dim_node; ++j) {
+//                 pildofs[j] = dof_nodes_pupil[faces_pupil[cIdx].vertices[j]].dofIdx;
+//                 if (pildofs[j] < 0) {printf("\n\tpildofs[j] = %i", pildofs[j]);fflush(stdout);}
+//               }
+            
+//               for (long kk=0; kk<npqb; ++kk) {
+            
+//                 splxPil = pqb.data(kk,0), pqb.data(kk,1), pqb.data(kk,2);
+//                 tri_trans(splxPil.data(),rPil,faces_pupil[cIdx],nodes_pupil,jacPil);
+//                 wtPil = pqb.data(kk,3)*0.5*jacPil;
+//                 node_func_point(splxPil, dim_node, jPfun);
+            
+//                 std::complex<double> pilFunc = kernel_func_phi(rFld, rPil, K0, rSrc);
+            
+//                 for (long nn=0; nn<dim_node; ++nn)
+//                 {
+//                   kernel += jPfun[nn]*eig_Vec[pildofs[nn]*num_eig+eigIdx]*pilFunc*wtPil;
+//                 }
+//               }
+//             }
+//             // =============================================================
+     
+//             for (long nn=0; nn<dim_node_1D; ++nn) {
+//               dof =  (maskColIdx + nn) % num_mask;
+//               if (dof <= -1) {printf("\n\ndof error.\n\n");fflush(stdout);exit(1);}
+//               eigenfunc += jSfun[nn]*kernel*wtSrc*sln_mask_1Dphi[dof];
+//             }
+//           }
+//         }
+     
+//         fieldExp[idx+1][inode] = std::abs(eigenfunc);
+//         fieldExp[idx+2][inode] = fieldExp[idx][inode] - fieldExp[idx+1][inode];
+//       }
+     
+//     }
+
+//     delete [] vec_temp_bow;
+
+
+//     //std::vector< const char* > export_names_v;
+//     //std::vector< std::string > export_name_strings_v;
+//     export_names_v.resize(expNum);
+//     export_name_strings_v.resize(expNum);
+//     export_name_strings_v[0] = ("Incident"); export_names_v[0] = export_name_strings_v[0].c_str();
+//     // for (long jj = 0; jj < charge_repeat; ++ jj) {
+ 
+//     //   long idx;
+//     //   if (charge_repeat == 1) idx = param->mask_charge;
+//     //   else                    idx = jj + 1;
+ 
+//     //   export_name_strings_v[jj+1] = ("Scatter_" + std::to_string(idx));
+//     //   export_names_v[jj+1] = export_name_strings_v[jj+1].c_str();
+//     // }
+//    export_name_strings_v[1] = ("Scatter" );
+//     export_names_v[1] = export_name_strings_v[1].c_str();
+
+//     export_name_strings_v[2] = ("Total" );
+//     export_names_v[2] = export_name_strings_v[2].c_str();
+
+//     //std::stringstream f_ss_v;
+//     //f_ss_v << num_eig-eigIdx; // starts from 1
+//     //std::string f_str_v(f_ss_v.str());
+
+//     //std::stringstream i_ss;
+//     //i_ss << iterCnt;
+//     //std::string i_str(i_ss.str());
+
+//     /*std::string */ fileName_v = maskDirName + "/MaskDesign_Bowtie_Scattered"; // + "_iter_" + i_str;
+
+//     vtkOut.XMLDensityOutHighOrder(true, fileName_v.c_str(), 1, nodes_pupil, nodNum,
+//                                   faces_pupil, triNum, export_names_v.data(), fieldExp, expNum);
+//                                 }
+
+//   printf("\n\neigen-values, incident, and scattered fields exported.\n");fflush(stdout);
+//   printf("\ntime for scatter export: %f.\n",omp_get_wtime()-t1);fflush(stdout);
+}
+}
+
+
+
+
 
 
 void mask::Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, long triNum, long nodNum, std::vector<double> &eig_Val)
@@ -4811,8 +5491,8 @@ void mask::Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, lon
   double phi_i = 0;
 
   double alpha_i;
-  double alpha_M = 10; // max value of alpha_i. This can be changed.
-  int    alpha_cnt = 50;
+  double alpha_M = 60; // max value of alpha_i. This can be changed.
+  int    alpha_cnt = 60;
 
   std::vector<double> Residual; Residual.resize(alpha_cnt+1);
 
@@ -4883,6 +5563,13 @@ void mask::Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, lon
           // Calculate the Hankel transform of pupil with incident exoplanet light
           // Integrate in pupil plane with a general shape
           std::complex<double> kernel = 0.0;
+           if (param->pupil_opt == 1 && param->task_opt == 2) { // Circular Pupil
+        //Need to refine this,current formulation doesn't take Psi_Ap into account
+              double R = param->pupil_radius;
+          double r = std::sqrt(rLyt(0)*rLyt(0)+rLyt(1)*rLyt(1)+rLyt(2)*rLyt(2));
+          kernel = kernel_func(rMsk, r, R);
+        }
+        else { 
           for (long pIdx = 0; pIdx < num_pupil; ++ pIdx) {
           
             long cIdx = pupil_faces[pIdx];
@@ -4908,6 +5595,7 @@ void mask::Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, lon
               }
             }
           }
+        }
           // =============================================================
      
           for (long nn=0; nn<dim_node_1D; ++nn) {
@@ -4963,6 +5651,98 @@ void mask::Calculate_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, lon
   printf("\nresidual exported.\n");fflush(stdout);
 }
 
+void mask::Optimize_Throughput_1D_k(std::string pupilDirName, long eIdxIpt, long triNum, long nodNum, std::vector<double> &eig_Val)
+{
+    //populate Throughput Container
+    auto ctx = std::make_shared<ThroughputContainer>();
+
+    ctx->dof_tot_mask = dof_tot_mask;
+  ctx->num_mask = num_mask;
+
+  ctx->triNum = triNum;        // total triangles in faces_pupil (Lyot mesh container)
+  ctx->num_pupil = num_pupil;     // number of pupil faces used for general pupil integration
+
+  // Physical params
+  ctx->pupil_radius = param->pupil_radius;  // R
+  ctx->D = 2.0 * param->pupil_radius;             // diameter
+
+  // If you need eig_Vec in general pupil path
+  const double* eig_Vec = nullptr; // or std::complex<double>* if applicable
+  ctx->num_eig = num_eig;
+  ctx->eigIdx = eIdxIpt; // fixed per evaluation if you keep it that way
+
+// fill ctx fields
+
+ctx->maskCache = buildMaskCache( num_mask,
+    4,
+    mask_seg_len,
+     plb,
+    param->pupil_radius,
+    1);
+ctx->lyotCache = buildLyotCache(triNum,
+    faces_pupil,
+    nodes_pupil,
+    0.0);
+ctx->alphas = {0.25, 0.5, 1.25, 1.75, 2.5};
+
+
+
+  clock_t t_ini, t_fin;
+
+  Problem   * problem   ; // The problem to solve
+  Algorithm * algorithm ; // The algorithm to use
+  Operator  * crossover ; // Crossover operator
+  Operator  * selection ; // Selection operator
+
+  map<string, void *> parameters;
+ 
+
+    problem = new kdirproblem(ctx);
+  algorithm = new GDE3(problem);
+
+  // Algorithm parameters
+  int populationSizeValue = 100;
+  int maxIterationsValue = 250;
+  algorithm->setInputParameter("populationSize",&populationSizeValue);
+  algorithm->setInputParameter("maxIterations",&maxIterationsValue);
+
+  // Crossover operator
+  double crParameter = 0.5;
+  double fParameter  = 0.5;
+  parameters["CR"] =  &crParameter;
+  parameters["F"] = &fParameter;
+  crossover = new DifferentialEvolutionCrossover(parameters);
+
+  // Selection operator
+  parameters.clear();
+  selection = new DifferentialEvolutionSelection(parameters) ;
+
+  // Add the operators to the algorithm
+  algorithm->addOperator("crossover",crossover);
+  algorithm->addOperator("selection",selection);
+
+  // Add the indicator object to the algorithm
+  //algorithm->setInputParameter("indicators", indicators) ;
+
+  // Execute the Algorithm
+  t_ini = clock();
+  SolutionSet * population = algorithm->execute();
+  t_fin = clock();
+  double secs = (double) (t_fin - t_ini);
+  secs = secs / CLOCKS_PER_SEC;
+
+  // Result messages
+  cout << "Total execution time: " << secs << "s" << endl;
+  cout << "Variables values have been written to file VAR" << endl;
+  population->printVariablesToFile("VAR");
+  cout << "Objectives values have been written to file FUN" << endl;
+  population->printObjectivesToFile("FUN");
+
+  delete selection;
+  delete crossover;
+  delete population;
+  delete algorithm;
+}
 
 
 void mask::Pupil_to_Mask(std::string pupilDirName, std::vector<double> &eig_Val)
